@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DNS over HTTPS in Firefox: resolver selection and fallback</title>
+<meta property="og:image" content="https://upload.wikimedia.org/wikipedia/commons/thumb/7/76/Mozilla_Firefox_logo_2013.svg/250px-Mozilla_Firefox_logo_2013.svg.png" />
+<meta name="Description" content="DNS over HTTPS in Firefox: resolver selection and fallback">
+
+<style>
+:root{color-scheme:dark;--bg:#161a22;--panel:#1f2531;--line:#333c4e;--text:#d3d9e4;--head:#f4f6fa;--accent:#e8b765;--link:#93c2ff}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:1.0625rem/1.65 "IBM Plex Sans","Segoe UI",system-ui,sans-serif}
+main{max-width:48rem;margin:0 auto;padding:clamp(2rem,6vw,4.5rem) 1.25rem}
+h1,h2,h3{color:var(--head);line-height:1.2;text-wrap:balance}
+h1{font-size:clamp(1.9rem,5vw,2.7rem);letter-spacing:-.02em;margin:0 0 1.5rem}
+h2{font-size:1.4rem;margin:3rem 0 1rem;padding-top:1.5rem;border-top:1px solid var(--line)}
+h3{font-size:1.1rem;margin:2rem 0 .5rem}
+a{color:var(--link)}
+code,pre{font-family:"IBM Plex Mono",ui-monospace,"Cascadia Code",Consolas,monospace;font-size:.87em}
+code{background:var(--panel);padding:.1em .3em;border-radius:3px;overflow-wrap:anywhere}
+pre{background:var(--panel);border-left:3px solid var(--accent);padding:1rem;overflow-x:auto;line-height:1.5}
+pre code{background:none;padding:0;overflow-wrap:normal}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:.95rem;margin:1rem 0}
+th,td{text-align:left;vertical-align:top;padding:.6rem .75rem;border-bottom:1px solid var(--line)}
+th{color:var(--head);border-bottom:2px solid var(--accent)}
+td code{overflow-wrap:normal}
+li{margin:.4rem 0}
+li::marker{color:var(--accent)}
+</style>
+</head>
+<body>
+<main>
+<article>
+<h1>DNS over HTTPS in Firefox: resolver selection and fallback</h1>
+
+<p>Firefox calls its DoH client the Trusted Recursive Resolver (TRR). It makes two separate decisions: which resolver URI to use, and whether to use the system resolver when DoH can’t answer. The behaviour below is from the Firefox 162 release branch.</p>
+
+<h2>Modes</h2>
+<div class="scroll"><table>
+<tr><th><code>network.trr.mode</code></th><th>Behaviour</th><th>Settings equivalent</th></tr>
+<tr><td>0 (default)</td><td>Defers to <code>doh-rollout.mode</code></td><td>Default protection</td></tr>
+<tr><td>2</td><td>DoH first, system resolver on failure</td><td>Custom, warning checkbox off</td></tr>
+<tr><td>3</td><td>DoH only</td><td>Custom, “Always warn me if secure DNS isn’t available” on</td></tr>
+<tr><td>5</td><td>System resolver only</td><td>Off</td></tr>
+</table></div>
+<p>Values 1, 4 and above 5 are treated as 5. The warning checkbox is on by default, so choosing Custom in Settings gives mode 3 unless you clear it.</p>
+
+<h2>Resolver selection</h2>
+<p>The first applicable URI wins:</p>
+<ol>
+<li><code>network.trr.ohttp.uri</code>, only when <code>network.trr.use_ohttp</code> is true.</li>
+<li><code>network.trr.uri</code>, set by Settings, policy or <code>about:config</code>.</li>
+<li><code>doh-rollout.uri</code>, set by the rollout controller.</li>
+<li><code>network.trr.default_provider_uri</code>, by default <code>https://mozilla.cloudflare-dns.com/dns-query</code>.</li>
+</ol>
+<p><code>network.trr.custom_uri</code> only stores the Settings field. Changing the active URI clears the DNS cache and temporary blocklist and starts a new confirmation. The DoH server’s own hostname is resolved by the system resolver.</p>
+
+<h3>Regional selection under Default protection</h3>
+<p>Two Remote Settings collections drive this: <code>doh-providers</code> defines resolvers, and <code>doh-config</code> holds per-region settings, matched on <code>doh-rollout.home-region</code> with a <code>global</code> record as fallback.</p>
+<ul>
+<li>If <code>doh-rollout.uri</code> is still unset, it takes the first provider in the region’s list.</li>
+<li>Where auto-selection is enabled, Firefox times candidates using random subdomains of <code>firefox-dns-perf-test.net</code> and popular domains, and can commit the fastest to <code>doh-rollout.uri</code>.</li>
+<li>Where provider steering is enabled, Firefox resolves <code>doh.test</code> through the system resolver. If the canonical name matches a listed provider, such as an ISP’s DoH service, that URI is used on the current network. A user-set <code>network.trr.uri</code> or OHTTP overrides steering.</li>
+</ul>
+
+<h2>When Default protection backs off</h2>
+<p>The rollout heuristics apply only while you haven’t set <code>network.trr.mode</code> or <code>network.trr.uri</code>. They rerun on network changes and set <code>doh-rollout.mode</code> to 0 if any check trips, otherwise 2.</p>
+<div class="scroll"><table>
+<tr><th>Check</th><th>Trips when</th></tr>
+<tr><td>Canary</td><td>The system resolver returns NXDOMAIN, no address or only local addresses for <code>use-application-dns.net</code>. The result is ignored if <code>firefox.com</code> or <code>mozilla.org</code> fail to resolve.</td></tr>
+<tr><td>Filtering</td><td>Network DNS forces Google or YouTube SafeSearch, or the Zscaler test matches.</td></tr>
+<tr><td>Parental controls</td><td>The OS reports them enabled.</td></tr>
+<tr><td>Network setup</td><td>A VPN, proxy, Windows NRPT rule or Android Private DNS is detected.</td></tr>
+<tr><td>Enterprise policy</td><td>Checked first. An active policy set without <code>DNSOverHTTPS</code>, or one disabling it, turns the rollout off.</td></tr>
+</table></div>
+<p>Explicit modes 2 and 3 ignore the canary and network checks. OS parental controls still force the system resolver.</p>
+<script async src="//pagead2.googlesyndication.com/pagead/js/adsbygoogle.js"></script>
+<!-- 728x90 -->
+<ins class="adsbygoogle"
+     style="display:inline-block;width:728px;height:90px"
+     data-ad-client="ca-pub-6354658871288161"
+     data-ad-slot="2045626349"></ins>
+<script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+
+<h2>Names that skip DoH</h2>
+<ul>
+<li>Entries in <code>network.trr.excluded-domains</code> and <code>network.trr.builtin-excluded-domains</code> (<code>localhost,local</code>), including subdomains.</li>
+<li>Names in the hosts file, including subdomains.</li>
+<li>Names under the OS DNS suffix list. In mode 3 this applies only if <code>network.trr.exclude_dns_suffix_in_mode_trronly</code> is true.</li>
+</ul>
+<p>Private addresses in DoH answers are rejected unless <code>network.trr.allow-rfc1918</code> is true. For split-horizon zones, add the internal domain to the excluded list, especially in mode 3.</p>
+
+<h2>Confirmation</h2>
+<p>In mode 2, Firefox health-checks the resolver with an NS query for <code>network.trr.confirmationNS</code> (default <code>example.com</code>; <code>skip</code> disables checks).</p>
+<div class="scroll"><table>
+<tr><th>State</th><th>Lookups use</th></tr>
+<tr><td><code>CONFIRM_OK</code></td><td>DoH</td></tr>
+<tr><td><code>CONFIRM_TRYING_OK</code></td><td>DoH while a check runs</td></tr>
+<tr><td><code>CONFIRM_FAILED</code></td><td>System resolver. Retries start at 125 ms and double up to 64 s.</td></tr>
+<tr><td><code>CONFIRM_TRYING_FAILED</code></td><td>System resolver while a retry runs</td></tr>
+<tr><td><code>CONFIRM_DISABLED</code></td><td>DoH without checks (mode 3 or <code>skip</code>)</td></tr>
+<tr><td><code>CONFIRM_OFF</code></td><td>System resolver (DoH off)</td></tr>
+</table></div>
+<p>A reset starts optimistically, so DoH is used while the first check is in flight unless <code>network.trr.wait-for-confirmation</code> is true. Checks are triggered by URI or preference changes, network recovery, captive portal clearance, the retry timer, fallbacks and 15 consecutive connection failures (<code>network.trr.max-fails</code>).</p>
+
+<h2>Fallback in mode 2</h2>
+<p>A DoH lookup can fail through a timeout, connection or HTTP error, error RCODE such as NXDOMAIN or SERVFAIL, or empty answer. Firefox then proceeds as follows:</p>
+<ol>
+<li>If a response with no records carries Extended DNS Error 4 (Forged Answer) or 17 (Filtered), the lookup fails without asking the system resolver (<code>network.trr.hard_fail_on_extended_error</code>). Codes 15 (Blocked) and 16 (Censored) don’t stop fallback.</li>
+<li>With <code>network.trr.retry_on_recoverable_errors=false</code> (default), it requests a new confirmation and immediately uses the system resolver.</li>
+<li>With it set to true, NXDOMAIN, unreachable addresses and failed confirmation still go straight to the system resolver. Other errors get a new confirmation and one DoH retry.</li>
+<li>If that retry fails, the system resolver is used. With <code>network.trr.strict_native_fallback=true</code> the lookup fails instead, except for a timeout while <code>strict_native_fallback_allow_timeouts</code> is true (default).</li>
+</ol>
+<p><code>strict_native_fallback</code> can’t block fallback unless retries are also enabled. On its own it raises the timeout and bypasses the temporary blocklist.</p>
+
+<h3>Temporary blocklist</h3>
+<p>If DoH fails for a name but the system resolver succeeds, the name skips DoH for 60 s (<code>network.trr.temp_blocklist_duration_sec</code>). Firefox also tests the parent domain with a DoH NS query and blocklists it if that fails.</p>
+
+<h3>Request timeouts</h3>
+<div class="scroll"><table>
+<tr><th>Preference</th><th>Default (ms)</th><th>Applies to</th></tr>
+<tr><td><code>network.trr.request_timeout_ms</code></td><td>1500</td><td>Mode 2 (Android rollout has its own value)</td></tr>
+<tr><td><code>network.trr.strict_fallback_request_timeout_ms</code></td><td>6000</td><td>Mode 2 with strict fallback</td></tr>
+<tr><td><code>network.trr.request_timeout_mode_trronly_ms</code></td><td>30000</td><td>Mode 3</td></tr>
+</table></div>
+
+<h2>Failure in mode 3</h2>
+<p>There is no automatic fallback. The error page explains why DoH failed. For site-specific errors it offers “Always continue for this site”, which adds the host to <code>network.trr.excluded-domains</code> and retries. The button isn’t offered when the resolver itself is failing.</p>
+
+<h2>Enterprise policy</h2>
+<pre><code>{
+  "policies": {
+    "DNSOverHTTPS": {
+      "Enabled": true,
+      "ProviderURL": "https://doh.example.com/dns-query",
+      "Fallback": false,
+      "ExcludedDomains": ["corp.example.com"],
+      "Locked": true
+    }
+  }
+}</code></pre>
+<p><code>Enabled</code> selects mode 2 (true) or 5 (false), and <code>Fallback: false</code> changes it to 3. The current code does this even when <code>Enabled</code> is false, so omit <code>Fallback</code> when disabling DoH.</p>
+
+<h2>Debugging</h2>
+<p><code>about:networking#dns</code> shows the resolver URL, TRR mode and whether each cached entry came from TRR. To log resolver decisions:</p>
+<pre><code>MOZ_LOG=timestamp,nsHostResolver:5 MOZ_LOG_FILE=/tmp/doh.log firefox</code></pre>
+<p>Error codes are listed under <a href="https://firefox-source-docs.mozilla.org/networking/dns/trr-skip-reasons.html">TRR skip reasons</a> in Firefox Source Docs.</p>
+</article>
+</main>
+<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-6354658871288161"
+     crossorigin="anonymous"></script>
+<!-- responsive2 -->
+<ins class="adsbygoogle"
+     style="display:block"
+     data-ad-client="ca-pub-6354658871288161"
+     data-ad-slot="1619168262"
+     data-ad-format="auto"
+     data-full-width-responsive="true"></ins>
+<script>
+     (adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+
+<script type="text/javascript">
+var sc_project=9411562; 
+var sc_invisible=1; 
+var sc_security="cb2fda34"; 
+var scJsHost = (("https:" == document.location.protocol) ?
+"https://secure." : "http://www.");
+document.write("<sc"+"ript type='text/javascript' src='" +
+scJsHost+
+"statcounter.com/counter/counter.js'></"+"script>");
+</script>
+<noscript><div class="statcounter"><a title="web analytics"
+href="http://statcounter.com/" target="_blank"><img
+class="statcounter"
+src="http://c.statcounter.com/9411562/0/cb2fda34/1/"
+alt="web analytics"></a></div></noscript>
+</body>
+</html>
